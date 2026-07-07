@@ -29,16 +29,30 @@ def save_manifest(manifest):
     MANIFEST_PATH.write_text(json.dumps(manifest, indent=2))
 
 
+def remove_deleted_files(collection, manifest, current_files):
+    """Drop chunks (and manifest entries) for any PDF that was previously
+    indexed but no longer exists in notes/."""
+    removed = set(manifest.keys()) - current_files
+    for rel_name in sorted(removed):
+        print(f"Removing (file deleted): {rel_name}")
+        collection.delete(where={"source": rel_name})
+        del manifest[rel_name]
+    return manifest
+
+
 def main():
     ru.NOTES_DIR.mkdir(exist_ok=True)
     pdf_files = sorted(ru.NOTES_DIR.rglob("*.pdf"))
-
-    if not pdf_files:
-        print(f"No PDFs found in {ru.NOTES_DIR}/. Add your notes there and re-run.")
-        return
+    current_files = {str(p.relative_to(ru.NOTES_DIR)) for p in pdf_files}
 
     collection = ru.get_collection()
     manifest = load_manifest()
+    manifest = remove_deleted_files(collection, manifest, current_files)
+
+    if not pdf_files:
+        save_manifest(manifest)
+        print(f"No PDFs found in {ru.NOTES_DIR}/. Add your notes there and re-run.")
+        return
 
     for pdf_path in pdf_files:
         rel_name = str(pdf_path.relative_to(ru.NOTES_DIR))
