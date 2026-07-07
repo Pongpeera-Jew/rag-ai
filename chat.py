@@ -10,21 +10,31 @@ Then just type questions. Special commands:
 """
 
 import re
+import subprocess
+import sys
 from datetime import datetime
+from pathlib import Path
 
 import ollama
 
 import rag_utils as ru
+
+# Set to False if you don't want images auto-opened in your OS's default
+# viewer (paths are always printed either way).
+AUTO_OPEN_IMAGES = True
 
 TOP_K = 5
 STUDY_TOP_K = 15
 
 SYSTEM_PROMPT = (
     "You are a helpful study assistant. Answer the user's question using ONLY "
-    "the excerpts from their notes provided below as context. If the answer "
+    "the excerpts from their notes provided below as context. Some excerpts "
+    "are descriptions of diagrams, charts, or graphs from the notes -- treat "
+    "these as you would any other fact, and feel free to explain the "
+    "relationships, correlations, or trends they describe. If the answer "
     "isn't contained in the excerpts, say you couldn't find it in their notes "
-    "rather than guessing or using outside knowledge. When you use a fact from "
-    "an excerpt, cite it inline like (source.pdf, p.3)."
+    "rather than guessing or using outside knowledge. When you use a fact "
+    "from an excerpt, cite it inline like (source.pdf, p.3)."
 )
 
 STUDY_PROMPT_TEMPLATE = """Using ONLY the excerpts below from the user's notes, write a structured Markdown study guide about "{topic}". Include, in this order:
@@ -58,6 +68,55 @@ def format_context(docs, metas):
     return "\n\n---\n\n".join(parts)
 
 
+def collect_images(metas):
+    """Pull out image paths attached to the retrieved chunks, de-duplicated
+    and in order of first appearance."""
+    seen = set()
+    paths = []
+    for meta in metas:
+        for p in meta.get("images", "").split("|"):
+            if p and p not in seen:
+                seen.add(p)
+                paths.append(p)
+    return paths
+
+
+def show_images(paths):
+    """Print relevant image paths and try to open them in the OS's default
+    viewer. Opening is best-effort -- if it fails, the printed path still
+    lets the person open it manually."""
+    if not paths:
+        return
+
+    print("\nRelevant image(s):")
+    for p in paths:
+        print(f"  {p}")
+        caption_path = Path(p).with_suffix(".txt")
+        if caption_path.exists():
+            caption = caption_path.read_text().strip()
+            preview = caption if len(caption) <= 220 else caption[:220] + "..."
+            print(f"    {preview}")
+
+    if not AUTO_OPEN_IMAGES:
+        return
+
+    for p in paths:
+        try:
+            if sys.platform == "darwin":
+                subprocess.Popen(["open", p])
+            elif sys.platform.startswith("win"):
+                import os
+                os.startfile(p)  # noqa: no cross-platform equivalent
+            else:
+                subprocess.Popen(
+                    ["xdg-open", p],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+        except Exception:
+            pass  # non-fatal -- the printed path above is the fallback
+
+
 def stream_chat(messages):
     full = ""
     for chunk in ollama.chat(model=ru.CHAT_MODEL, messages=messages, stream=True):
@@ -89,6 +148,8 @@ def ask(question):
     sources = sorted({f"{m['source']} (p.{m['page']})" for m in metas})
     print("Sources: " + ", ".join(sources))
 
+    show_images(collect_images(metas))
+
 
 def make_study_guide(topic):
     docs, metas = retrieve(topic, STUDY_TOP_K)
@@ -102,12 +163,14 @@ def make_study_guide(topic):
 
     print(f"\nGenerating study guide on '{topic}'...\n")
     full = stream_chat(messages)
-    
+
     ru.STUDY_DIR.mkdir(parents=True, exist_ok=True)
     slug = re.sub(r"[^a-z0-9]+", "-", topic.lower()).strip("-") or "study-guide"
     filename = ru.STUDY_DIR / f"{slug}-{datetime.now().strftime('%Y%m%d-%H%M%S')}.md"
     filename.write_text(full)
     print(f"\nSaved to {filename}")
+
+    show_images(collect_images(metas))
 
 
 def main():
